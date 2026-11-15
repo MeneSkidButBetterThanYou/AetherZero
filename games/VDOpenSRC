@@ -956,6 +956,7 @@ local function A0InterfaceFactory()
 					["Ambient Color"] = "สีโดยรอบ",
 					["Animation Asset ID"] = "รหัสเนื้อหาแอนิเมชัน",
 					["Animation Player"] = "เครื่องเล่นแอนิเมชั่น",
+					["Jerk Off"] = "ชักว่าว",
 					["Animations"] = "แอนิเมชัน",
 					["Anonymous"] = "ไม่ระบุชื่อ",
 					["Anonymous User"] = "ผู้ใช้ที่ไม่ระบุชื่อ",
@@ -1155,8 +1156,7 @@ local function A0InterfaceFactory()
 					["Flashlight Color"] = "สีของไฟฉาย",
 					["Flashlight Effect"] = "เอฟเฟกต์ไฟฉาย",
 					["Flowstate Cooldown (s)"] = "คูลดาวน์ Flowstate",
-					["Cutscenes & Names"] = "คัตซีนและชื่อ",
-					["Skip Cutscenes"] = "ข้ามคัตซีน",
+					["Names"] = "ชื่อ",
 					["Name Protection"] = "ป้องกันชื่อ",
 					["Your Fake Name"] = "ชื่อปลอมของคุณ",
 					["Recovery & Landing"] = "การฟื้นตัวและการลงพื้น",
@@ -14407,6 +14407,7 @@ local function __A0Initialize()
 		["RemoteDropPalletColor"] = Color3["fromRGB"](0, 255, 255),
 		["AutoSelfUnhook"] = false,
 		["WalkWhileEmoting"] = true,
+		["JerkOff"] = false,
 		["CustomEmoteWheel"] = false,
 		["EmoteWheelKey"] = "F",
 		["EmoteWheelMode"] = "Hold",
@@ -16563,6 +16564,9 @@ local function __A0Initialize()
 				return false, "Escape cancelled: character, map or session changed"
 			end
 			RootLocal.CFrame = TargetLocal.CFrame
+			if Deps.escapeRetry then
+				Deps.escapeRetry(TargetLocal, 10)
+			end
 			return true, "Moved to the nearest finishline"
 		end
 		function Features.FOV(Deps)
@@ -16838,18 +16842,19 @@ local function __A0Initialize()
 				return FinishLocal(false, "Repair pulse cancelled")
 			end
 			Job.Point = PointLocal
+			Job.Guid = game:GetService("HttpService"):GenerateGUID(false)
 			local StartedLocal, Reason = pcall(function()
 				if not self:Alive(CharacterLocal) or not PointLocal.Parent then
 					error("Character or point changed")
 				end
-				RemoteLocal:FireServer(PointLocal, true)
+				RemoteLocal:FireServer(PointLocal, true, nil, Job.Guid, CharacterLocal)
 				Job.Started = true
 				Deps.yield(0.25)
 			end)
 			local StoppedLocal = not Job.Started
 			if Job.Started then
 				StoppedLocal = pcall(function()
-					RemoteLocal:FireServer(PointLocal, false)
+					RemoteLocal:FireServer(PointLocal, false, nil, Job.Guid, CharacterLocal)
 				end)
 				Job.Started = false
 			end
@@ -17029,7 +17034,7 @@ local function __A0Initialize()
 			local Repair = self.Jobs.Generator
 			if Repair and Repair.Started then
 				pcall(function()
-					Repair.Remote:FireServer(Repair.Point, false)
+					Repair.Remote:FireServer(Repair.Point, false, nil, Repair.Guid, Repair.Character)
 				end)
 				Repair.Started = false
 			end
@@ -18399,6 +18404,11 @@ local function __A0Initialize()
 				SessionLocal.Character:SetAttribute("overridelookscript", false)
 				SessionLocal.Character:SetAttribute("isVaulting", false)
 				SessionLocal.Character:SetAttribute("isSliding", false)
+				local CheckLocal = ValueLocal36.motherscript or SessionLocal.Character:FindFirstChild("CheckInterractable")
+				if CheckLocal then
+					CheckLocal:SetAttribute("isVaulting", false)
+					CheckLocal:SetAttribute("isSliding", false)
+				end
 				if SessionLocal.Humanoid and SessionLocal.Humanoid.Parent then
 					SessionLocal.Humanoid.AutoRotate = SessionLocal.AutoRotate
 					SessionLocal.Humanoid.JumpPower = SessionLocal.JumpPower
@@ -20189,15 +20199,16 @@ local function __A0Initialize()
 		function Api:Stop(Reason)
 			self.Generation += 1
 			local RemoteLocal = self.Remote
+			local StopGuid = self.Guid
 			for PointLocal in pairs(self.Started) do
 				if RemoteLocal then
 					pcall(function()
-						RemoteLocal:FireServer(PointLocal, false)
+						RemoteLocal:FireServer(PointLocal, false, nil, StopGuid, Deps.player.Character)
 					end)
 				end
 			end
 			table.clear(self.Started)
-			self.Busy, self.Remote = false, nil
+			self.Busy, self.Remote, self.Guid = false, nil, nil
 			if Reason then
 				self.Status = Reason
 			end
@@ -20272,6 +20283,7 @@ local function __A0Initialize()
 				return false
 			end
 			self.Busy, self.Remote = true, RemoteLocal
+			self.Guid = game:GetService("HttpService"):GenerateGUID(false)
 			self.Generation += 1
 			local GenerationLocal = self.Generation
 			local function CurrentLocal()
@@ -20286,7 +20298,7 @@ local function __A0Initialize()
 				if not CurrentLocal() or not PointLocal.Parent then
 					error("Generator action cancelled")
 				end
-				RemoteLocal:FireServer(PointLocal, ValueLocal36)
+				RemoteLocal:FireServer(PointLocal, ValueLocal36, nil, self.Guid, CharacterLocal)
 				self.Started[PointLocal] = ValueLocal36 and true or nil
 			end
 			Deps.spawn(function()
@@ -25247,6 +25259,9 @@ local function __A0Initialize()
 	_G["VD_ModalButton"]["Modal"] = false
 	_G["VD_ModalButton"]["Parent"] = mainFrame
 	local function ShouldLockGameMouse()
+		if UserInputService["TouchEnabled"] and not UserInputService["MouseEnabled"] then
+			return false
+		end
 		local TeamLocal = localPlayer and localPlayer["Team"]
 		local TeamName = string["lower"](tostring(TeamLocal and TeamLocal["Name"] or ""))
 		if
@@ -25286,6 +25301,72 @@ local function __A0Initialize()
 			end
 		end
 	end))
+	local CamRepLocal = game:GetService("ReplicatedStorage")
+	local CamTagsLocal = game:GetService("CollectionService")
+	local function CamIsKiller()
+		local TeamLocal = localPlayer["Team"]
+		if TeamLocal then
+			local TeamName = string.lower(TeamLocal["Name"])
+			if string.find(TeamName, "killer", 1, true) then
+				return true
+			end
+			if string.find(TeamName, "survivor", 1, true) then
+				return false
+			end
+		end
+		local RoleLocal = localPlayer:GetAttribute("Role")
+		if RoleLocal == "Killer" or localPlayer:GetAttribute("IsKiller") == true then
+			return true
+		end
+		if RoleLocal == "Survivor" then
+			return false
+		end
+		local CharLocal = localPlayer["Character"]
+		if not CharLocal then
+			return false
+		end
+		local CharRole = CharLocal:GetAttribute("Role")
+		if CharRole == "Killer" or CharLocal:GetAttribute("IsKiller") == true then
+			return true
+		end
+		if CharRole == "Survivor" then
+			return false
+		end
+		local ParentLocal = CharLocal["Parent"]
+		local ParentName = ParentLocal and string.lower(ParentLocal["Name"]) or ""
+		if string.find(ParentName, "killer", 1, true) then
+			return true
+		end
+		if string.find(ParentName, "survivor", 1, true) then
+			return false
+		end
+		if CamTagsLocal:HasTag(CharLocal, "Killer") then
+			return true
+		end
+		if CamTagsLocal:HasTag(CharLocal, "Survivor") then
+			return false
+		end
+		return CharLocal:FindFirstChild("KillerActionController") ~= nil
+			or CharLocal:FindFirstChild("Firstperson") ~= nil
+			or CharLocal:FindFirstChild("Lookscriptkiller") ~= nil
+	end
+	local function CamZoomLocal(MinLocal, MaxLocal)
+		if MaxLocal >= localPlayer["CameraMaxZoomDistance"] then
+			if localPlayer["CameraMaxZoomDistance"] ~= MaxLocal then
+				localPlayer["CameraMaxZoomDistance"] = MaxLocal
+			end
+			if localPlayer["CameraMinZoomDistance"] ~= MinLocal then
+				localPlayer["CameraMinZoomDistance"] = MinLocal
+			end
+		else
+			if localPlayer["CameraMinZoomDistance"] ~= MinLocal then
+				localPlayer["CameraMinZoomDistance"] = MinLocal
+			end
+			if localPlayer["CameraMaxZoomDistance"] ~= MaxLocal then
+				localPlayer["CameraMaxZoomDistance"] = MaxLocal
+			end
+		end
+	end
 	registerConnection(RunService["RenderStepped"]:Connect(function()
 		local UiOpen = IsPortUiOpen()
 		local ModalFocus = _G["VD_PortModalButton"] or _G["VD_ModalButton"]
@@ -25331,77 +25412,188 @@ local function __A0Initialize()
 			end)
 		end
 		LastUiOpen = UiOpen
-		pcall(function()
-			local ValueLocal37 = localPlayer["Team"]
-			local ValueLocal38 = false
-			if
-				ValueLocal37
-				and (
-					ValueLocal37["Name"] == "Killer"
-					or ValueLocal37["Name"] == "Killers"
-					or (ValueLocal37["Name"]:lower()):find("killer")
-				)
-			then
-				ValueLocal38 = true
-			end
-			if not ValueLocal38 then
-				local ValueLocal39 = localPlayer:GetAttribute("Role")
-					or (localPlayer["Character"] and localPlayer["Character"]:GetAttribute("Role"))
-				if ValueLocal39 == "Killer" or localPlayer:GetAttribute("IsKiller") == true then
-					ValueLocal38 = true
+		if
+			SettingsLocal1["KillerThirdPerson"]
+			or SettingsLocal1["InfiniteZoom"]
+			or SettingsLocal1["CameraZoomEnabled"]
+			or _G["wasThirdPersonActive"]
+		then
+			pcall(function()
+				local CameraLocal = workspace["CurrentCamera"]
+				if not CameraLocal or CameraLocal["CameraType"] == Enum["CameraType"]["Scriptable"] then
+					return
 				end
-			end
-			if SettingsLocal1["KillerThirdPerson"] and ValueLocal38 then
-				localPlayer["CameraMode"] = Enum["CameraMode"]["Classic"]
-				localPlayer["CameraMinZoomDistance"] = 10
-				if SettingsLocal1["InfiniteZoom"] then
-					localPlayer["CameraMaxZoomDistance"] = 100000
-				else
-					localPlayer["CameraMaxZoomDistance"] = 12
+				if
+					CamRepLocal:GetAttribute("RankedState") == "Intro"
+					or CamRepLocal:GetAttribute("Darkness2Covered") == true
+				then
+					return
 				end
-				_G["wasThirdPersonActive"] = true
-			else
-				if _G["wasThirdPersonActive"] then
-					if ValueLocal38 then
-						localPlayer["CameraMinZoomDistance"] = 0.5
-						localPlayer["CameraMaxZoomDistance"] = 0.5
-						localPlayer["CameraMode"] = Enum["CameraMode"]["LockFirstPerson"]
-					else
-						if SettingsLocal1["CameraZoomEnabled"] then
-							localPlayer["CameraMinZoomDistance"] = SettingsLocal1["CameraZoom"] or 12.8
-							localPlayer["CameraMaxZoomDistance"] = SettingsLocal1["InfiniteZoom"] and 100000
-								or (SettingsLocal1["CameraZoom"] or 12.8)
-						else
-							localPlayer["CameraMinZoomDistance"] = originalCameraSettings["CameraMinZoomDistance"]
-								or 0.5
-							localPlayer["CameraMaxZoomDistance"] = SettingsLocal1["InfiniteZoom"] and 100000
-								or (originalCameraSettings["CameraMaxZoomDistance"] or 12.8)
+				local IsKiller = CamIsKiller()
+				if IsKiller then
+					if SettingsLocal1["KillerThirdPerson"] then
+						if localPlayer["CameraMode"] ~= Enum["CameraMode"]["Classic"] then
+							localPlayer["CameraMode"] = Enum["CameraMode"]["Classic"]
 						end
-						localPlayer["CameraMode"] = originalCameraSettings["CameraMode"]
-							or Enum["CameraMode"]["Classic"]
+						CamZoomLocal(10, SettingsLocal1["InfiniteZoom"] and 100000 or 12)
+						_G["wasThirdPersonActive"] = true
+					elseif _G["wasThirdPersonActive"] then
+						CamZoomLocal(0.5, 0.5)
+						if localPlayer["CameraMode"] ~= Enum["CameraMode"]["Classic"] then
+							localPlayer["CameraMode"] = Enum["CameraMode"]["Classic"]
+						end
+						_G["wasThirdPersonActive"] = false
+					end
+					return
+				end
+				if _G["wasThirdPersonActive"] then
+					if localPlayer["CameraMode"] ~= Enum["CameraMode"]["Classic"] then
+						localPlayer["CameraMode"] = Enum["CameraMode"]["Classic"]
 					end
 					_G["wasThirdPersonActive"] = false
-				elseif not ValueLocal38 then
-					if SettingsLocal1["InfiniteZoom"] then
-						localPlayer["CameraMaxZoomDistance"] = 100000
-						if SettingsLocal1["CameraZoomEnabled"] then
-							localPlayer["CameraMinZoomDistance"] = SettingsLocal1["CameraZoom"] or 12.8
-						else
-							localPlayer["CameraMinZoomDistance"] = originalCameraSettings["CameraMinZoomDistance"]
-								or 0.5
-						end
-					elseif SettingsLocal1["CameraZoomEnabled"] then
-						localPlayer["CameraMinZoomDistance"] = SettingsLocal1["CameraZoom"] or 12.8
-						localPlayer["CameraMaxZoomDistance"] = SettingsLocal1["CameraZoom"] or 12.8
-					else
-						localPlayer["CameraMinZoomDistance"] = originalCameraSettings["CameraMinZoomDistance"] or 0.5
-						localPlayer["CameraMaxZoomDistance"] = originalCameraSettings["CameraMaxZoomDistance"] or 12.8
-					end
 				end
-			end
-		end)
+				if localPlayer["CameraMaxZoomDistance"] <= 1 then
+					return
+				end
+				if SettingsLocal1["InfiniteZoom"] then
+					CamZoomLocal(SettingsLocal1["CameraZoomEnabled"] and (SettingsLocal1["CameraZoom"] or 12.8) or 0.5, 100000)
+				elseif SettingsLocal1["CameraZoomEnabled"] then
+					local ZoomLocal = SettingsLocal1["CameraZoom"] or 12.8
+					CamZoomLocal(ZoomLocal, ZoomLocal)
+				end
+			end)
+		end
 	end))
 
+	do
+		local SpawnFixTimers = {}
+		local function SpawnFixCancel()
+			for _, TimerLocal in ipairs(SpawnFixTimers) do
+				pcall(task.cancel, TimerLocal)
+			end
+			table.clear(SpawnFixTimers)
+		end
+		local function SpawnFixRun()
+			if not ActiveLoop then
+				return
+			end
+			local CharLocal = localPlayer["Character"]
+			local HumLocal = CharLocal and CharLocal:FindFirstChildOfClass("Humanoid")
+			local RootLocal = CharLocal and CharLocal:FindFirstChild("HumanoidRootPart")
+			local CameraLocal = workspace["CurrentCamera"]
+			if not HumLocal or not RootLocal or not CameraLocal or HumLocal["Health"] <= 0 then
+				return
+			end
+			if CharLocal:GetAttribute("RoundScriptsActive") == true then
+				return
+			end
+			if CamRepLocal:GetAttribute("RankedState") == "Intro" or CamRepLocal:GetAttribute("Darkness2Covered") == true then
+				return
+			end
+			local CamStart, RootStart = CameraLocal["CFrame"]["Position"], RootLocal["Position"]
+			task.wait(1)
+			if not ActiveLoop or localPlayer["Character"] ~= CharLocal or not RootLocal["Parent"] then
+				return
+			end
+			if CharLocal:GetAttribute("RoundScriptsActive") == true then
+				return
+			end
+			local Walked = (RootLocal["Position"] - RootStart)["Magnitude"]
+			local CamMoved = (CameraLocal["CFrame"]["Position"] - CamStart)["Magnitude"]
+			if Walked < 6 or CamMoved > 1 then
+				return
+			end
+			pcall(function()
+				if localPlayer:GetAttribute("isspectating") then
+					localPlayer:SetAttribute("isspectating", false)
+				end
+				if CharLocal:GetAttribute("overridelookscript") then
+					CharLocal:SetAttribute("overridelookscript", false)
+				end
+				CharLocal:SetAttribute("RankedIntroComplete", true)
+			end)
+			pcall(function()
+				local RemotesLocal = CamRepLocal:FindFirstChild("Remotes")
+				local GameRemotes = RemotesLocal and RemotesLocal:FindFirstChild("Game")
+				local StartEvent = GameRemotes and GameRemotes:FindFirstChild("Start")
+				if StartEvent and StartEvent:IsA("BindableEvent") then
+					StartEvent:Fire()
+				end
+				task.wait(0.2)
+				if CharLocal:GetAttribute("RoundScriptsActive") == true then
+					return
+				end
+				CharLocal:SetAttribute("RoundScriptsActive", true)
+				local EnableRemote = GameRemotes and GameRemotes:FindFirstChild("EnableScript")
+				for _, ChildLocal in ipairs(CharLocal:GetChildren()) do
+					if ChildLocal:IsA("LocalScript") then
+						if not ChildLocal["Enabled"] then
+							ChildLocal["Enabled"] = true
+						end
+					elseif ChildLocal:IsA("Script") and EnableRemote then
+						EnableRemote:FireServer(ChildLocal)
+					end
+				end
+			end)
+			pcall(function()
+				local PlayerGuiLocal = localPlayer:FindFirstChildOfClass("PlayerGui")
+				local DarknessLocal = PlayerGuiLocal and PlayerGuiLocal:FindFirstChild("Darkness")
+				if DarknessLocal then
+					for _, FrameName in ipairs({ "Frame", "Frame2" }) do
+						local FrameLocal = DarknessLocal:FindFirstChild(FrameName)
+						if FrameLocal and FrameLocal:IsA("GuiObject") and FrameLocal["BackgroundTransparency"] < 1 then
+							FrameLocal["BackgroundTransparency"] = 1
+						end
+					end
+				end
+			end)
+			pcall(function()
+				if CameraLocal["CameraType"] ~= Enum["CameraType"]["Custom"] then
+					CameraLocal["CameraType"] = Enum["CameraType"]["Custom"]
+				end
+				CameraLocal["CameraSubject"] = HumLocal
+				if CamIsKiller() and not SettingsLocal1["KillerThirdPerson"] then
+					local HeadLocal = CharLocal:FindFirstChild("Head")
+					if HeadLocal then
+						HeadLocal["LocalTransparencyModifier"] = 1
+					end
+					for _, AccLocal in ipairs(CharLocal:GetChildren()) do
+						if AccLocal:IsA("Accessory") then
+							local HandleLocal = AccLocal:FindFirstChild("Handle")
+							if HandleLocal then
+								HandleLocal["LocalTransparencyModifier"] = 1
+							end
+						end
+					end
+					if HumLocal["CameraOffset"] == Vector3.zero then
+						HumLocal["CameraOffset"] = Vector3.new(0, 0.2, -1.5)
+					end
+				end
+			end)
+		end
+		local function SpawnFixSchedule()
+			SpawnFixCancel()
+			local TeamLocal = localPlayer["Team"]
+			local TeamName = TeamLocal and string.lower(TeamLocal["Name"]) or ""
+			if not (string.find(TeamName, "survivor", 1, true) or string.find(TeamName, "killer", 1, true)) then
+				return
+			end
+			for _, DelayLocal in ipairs({ 4, 8, 12, 16, 24 }) do
+				table.insert(SpawnFixTimers, task.delay(DelayLocal, function()
+					pcall(SpawnFixRun)
+				end))
+			end
+		end
+		registerConnection(localPlayer:GetPropertyChangedSignal("Team"):Connect(function()
+			pcall(SpawnFixSchedule)
+		end))
+		registerConnection(localPlayer.CharacterAdded:Connect(function()
+			task.delay(0.5, function()
+				pcall(SpawnFixSchedule)
+			end)
+		end))
+		UiLibrary:OnUnload(SpawnFixCancel)
+	end
 
 	function setRevolverAutofarm(Argument)
 		SettingsLocal1["RevolverAutofarm"] = Argument
@@ -28354,6 +28546,7 @@ local function __A0Initialize()
 						end
 					end
 					return A0Features.Escape({
+						escapeRetry = A0EscapeRetry,
 						character = function()
 							return localPlayer.Character
 						end,
@@ -29031,12 +29224,13 @@ local function __A0Initialize()
 								end
 							end
 							if RepairEvent and ValueLocal51 then
+								local PulseGuid = game:GetService("HttpService"):GenerateGUID(false)
 								pcall(function()
-									RepairEvent:FireServer(ValueLocal51, true)
+									RepairEvent:FireServer(ValueLocal51, true, nil, PulseGuid, localPlayer["Character"])
 								end)
 								task["wait"](0.25)
 								pcall(function()
-									RepairEvent:FireServer(ValueLocal51, false)
+									RepairEvent:FireServer(ValueLocal51, false, nil, PulseGuid, localPlayer["Character"])
 								end)
 								task["wait"](0.2)
 							end
@@ -29529,7 +29723,7 @@ local function __A0Initialize()
 					if Object["Name"] == "PalletPoint" then
 						pcall(function()
 							_G["VD_LastRemoteDropTime"] = tick()
-							PalletDropEvent:FireServer(Object)
+							PalletDropEvent:FireServer(Object, Object["Position"], Vector3.zero, game:GetService("HttpService"):GenerateGUID(false), ValueLocal57)
 							ValueLocal59 = true
 						end)
 					end
@@ -29585,7 +29779,7 @@ local function __A0Initialize()
 							if Object["Name"] == "PalletPoint" then
 								pcall(function()
 									_G["VD_LastRemoteDropTime"] = tick()
-									PalletDropEvent:FireServer(Object)
+									PalletDropEvent:FireServer(Object, Object["Position"], Vector3.zero, game:GetService("HttpService"):GenerateGUID(false), ValueLocal56)
 									ValueLocal59 = true
 								end)
 							end
@@ -30281,212 +30475,11 @@ local function __A0Initialize()
 					end
 				end
 
-				local CS = { On = false, Hooked = {}, Sig = {}, OwnFn = setmetatable({}, { __mode = "k" }), OffFn = setmetatable({}, { __mode = "k" }), Off = {}, Conns = {} }
-				local CS_SHOW = { Results = true, EndScreen = true, Darkness = true, cutscene = true }
-				local function csSrc(f)
-					local ok, s = pcall(debug.info, f, "s")
-					return ok and type(s) == "string" and s or ""
-				end
-				local function csCam()
-					local cam = workspace.CurrentCamera
-					local char = localPlayer.Character
-					local hum = char and char:FindFirstChildOfClass("Humanoid")
-					if cam and hum and cam.CameraType == Enum.CameraType.Scriptable then
-						cam.CameraType = Enum.CameraType.Custom
-						cam.CameraSubject = hum
-					end
-				end
-				local function csFade()
-					local pg = localPlayer:FindFirstChildOfClass("PlayerGui")
-					local d = pg and pg:FindFirstChild("Darkness")
-					local f = d and d:FindFirstChild("Frame2")
-					if f and f:IsA("GuiObject") and f.BackgroundTransparency < 1 then
-						f.BackgroundTransparency = 1
-					end
-					return f
-				end
-				local function csEnd(killerEnd, results)
-					local r = RS:FindFirstChild("Remotes")
-					local rel = r and r:FindFirstChild("Darkness2Release")
-					if rel and rel:IsA("BindableEvent") then
-						pcall(rel.Fire, rel)
-					end
-					localPlayer:SetAttribute("isspectating", true)
-					if killerEnd then
-						localPlayer:SetAttribute("killerend", true)
-					end
-					local pg = localPlayer:FindFirstChildOfClass("PlayerGui")
-					if pg then
-						for _, g in ipairs(pg:GetChildren()) do
-							if g:IsA("ScreenGui") then
-								g.Enabled = CS_SHOW[g.Name] or false
-							end
-						end
-					end
-					UIS.MouseIconEnabled = true
-					if results then
-						localPlayer:SetAttribute("EndscreenResultsReady", nil)
-						localPlayer:SetAttribute("EndscreenResultsReady", true)
-					end
-					csFade()
-					csCam()
-				end
-				local CS_SPECS = {
-					{ "Game", "cutscene", function()
-						csCam()
-					end },
-					{ "Game", "cutsceneEnd", function(p, p2)
-						if p and game:GetService("CollectionService"):HasTag(localPlayer, "Ready") then
-							csEnd(p2)
-						end
-					end },
-					{ "Game", "cutsceneEnd2", function(...)
-						csEnd((select(5, ...)))
-					end },
-					{ "Game", "cutsceneEndwithownchar", function(...)
-						csEnd((select(8, ...)))
-					end },
-					{ "Game", "endscreencutscene", function()
-						csEnd(false)
-					end },
-					{ "Game", "PlayEndscreen", function(_, p)
-						if not (type(p) == "table" and p.test) then
-							csEnd(false, true)
-						end
-					end, nil, true },
-					{ "Killers", "Startmori", function(a, b)
-						local me = localPlayer.UserId
-						local spec = localPlayer:GetAttribute("spectatingplayer")
-						local ua = typeof(a) == "Instance" and a:IsA("Player") and a.UserId
-						local ub = typeof(b) == "Instance" and b:IsA("Player") and b.UserId
-						if ua == me or ub == me or (spec and (ua == spec or ub == spec)) then
-							csCam()
-						end
-					end, "cutscene" },
-				}
-				local function csScan()
-					if not CS.On then
-						return
-					end
-					local r = RS:FindFirstChild("Remotes")
-					if not r then
-						return
-					end
-					for _, spec in ipairs(CS_SPECS) do
-						local folder = r:FindFirstChild(spec[1])
-						local obj = folder and folder:FindFirstChild(spec[2])
-						local sig = nil
-						if obj and obj:IsA("BindableEvent") then
-							sig = obj.Event
-						elseif obj and obj:IsA("RemoteEvent") then
-							sig = obj.OnClientEvent
-						end
-						if sig then
-							if not CS.Hooked[obj] then
-								local fn = function(...)
-									if not CS.On then
-										return
-									end
-									if spec[5] then
-										local p = select(2, ...)
-										if type(p) == "table" and p.test then
-											for _, c in ipairs(CS.Off) do
-												if CS.Sig[c] == obj and type(c.Function) == "function" then
-													task.spawn(c.Function, ...)
-												end
-											end
-											return
-										end
-									end
-									pcall(spec[3], ...)
-								end
-								CS.OwnFn[fn] = true
-								CS.Hooked[obj] = true
-								table.insert(CS.Conns, sig:Connect(fn))
-							end
-							local ok, conns = pcall(getconnections, sig)
-							if ok and type(conns) == "table" then
-								for _, c in ipairs(conns) do
-									local f = c.Function
-									if type(f) == "function" and not CS.OwnFn[f] and not CS.OffFn[f] then
-										local src = csSrc(f)
-										if src ~= "" and (not spec[4] or string.find(src, spec[4], 1, true)) and pcall(c.Disable, c) then
-											CS.OffFn[f] = true
-											CS.Sig[c] = obj
-											table.insert(CS.Off, c)
-										end
-									end
-								end
-							end
-						end
-					end
-				end
-				local function csStop()
-					CS.On = false
-					for _, c in ipairs(CS.Conns) do
-						pcall(function()
-							c:Disconnect()
-						end)
-					end
-					table.clear(CS.Conns)
-					table.clear(CS.Hooked)
-					for _, c in ipairs(CS.Off) do
-						pcall(c.Enable, c)
-					end
-					table.clear(CS.Off)
-					table.clear(CS.OffFn)
-					table.clear(CS.Sig)
-				end
-				local function csSet(v)
-					if v == true and not CS.On then
-						if type(getconnections) ~= "function" then
-							showNotification("Cutscenes", "Your executor can't do this (no getconnections).", "warning")
-							return
-						end
-						CS.On = true
-						csScan()
-						local fadeConn = nil
-						local function bindFade()
-							if fadeConn then
-								fadeConn:Disconnect()
-								fadeConn = nil
-							end
-							local f = csFade()
-							if f then
-								fadeConn = f:GetPropertyChangedSignal("BackgroundTransparency"):Connect(csFade)
-								table.insert(CS.Conns, fadeConn)
-							end
-						end
-						table.insert(CS.Conns, localPlayer.CharacterAdded:Connect(function()
-							task.delay(2, function()
-								csScan()
-								if CS.On then
-									bindFade()
-								end
-							end)
-						end))
-						bindFade()
-					elseif v ~= true and CS.On then
-						csStop()
-					end
-				end
-
 				__A0Boot.R3Stop = function()
 					pcall(npStop)
-					pcall(csStop)
 				end
 
-				local grp = createCollapsibleGroup(tabMisc, "Cutscenes & Names", UI["Accent"])
-				controlRegistry["SkipCutscenes"] = createToggle(
-					grp["content"],
-					"Skip Cutscenes",
-					SettingsLocal1["SkipCutscenes"] == true,
-					function(Argument)
-						SettingsLocal1["SkipCutscenes"] = Argument == true
-						pcall(saveSettings)
-						csSet(Argument == true)
-					end
-				)
+				local grp = createCollapsibleGroup(tabMisc, "Names", UI["Accent"])
 				controlRegistry["NameProtect"] = createToggle(
 					grp["content"],
 					"Name Protection",
@@ -30514,9 +30507,6 @@ local function __A0Initialize()
 				end, 24)
 				NP.Alias = type(SettingsLocal1["NameAlias"]) == "string" and SettingsLocal1["NameAlias"] ~= "" and SettingsLocal1["NameAlias"] or "Me"
 				task.defer(function()
-					if SettingsLocal1["SkipCutscenes"] == true then
-						csSet(true)
-					end
 					if SettingsLocal1["NameProtect"] == true then
 						npSet(true)
 					end
@@ -30611,6 +30601,135 @@ local function __A0Initialize()
 				BindSetting("WalkWhileEmoting"),
 				UI["AccentCyan"]
 			)
+			do
+				local Jerk = { Track = nil, Hum = nil, VmTrack = nil, VmAnimator = nil, Conn = nil, Acc = 0 }
+				local function JerkDrop(TrackLocal)
+					if TrackLocal then
+						pcall(TrackLocal.Stop, TrackLocal, 0)
+						pcall(TrackLocal.Destroy, TrackLocal)
+					end
+				end
+				local function JerkClear()
+					local TrackLocal, VmLocal = Jerk.Track, Jerk.VmTrack
+					Jerk.Track, Jerk.Hum, Jerk.VmTrack, Jerk.VmAnimator = nil, nil, nil, nil
+					JerkDrop(TrackLocal)
+					JerkDrop(VmLocal)
+				end
+				local function JerkLoad(AnimatorLocal, R15Local)
+					local AnimLocal = __A0Boot:New("Animation")
+					AnimLocal["AnimationId"] = R15Local and "rbxassetid://698251653" or "rbxassetid://72042024"
+					local OkLocal, TrackLocal = pcall(AnimatorLocal.LoadAnimation, AnimatorLocal, AnimLocal)
+					pcall(AnimLocal.Destroy, AnimLocal)
+					if not OkLocal or not TrackLocal then
+						return nil
+					end
+					pcall(function()
+						TrackLocal["Priority"] = Enum["AnimationPriority"]["Action4"]
+					end)
+					return TrackLocal
+				end
+				local function JerkStep(TrackLocal, R15Local)
+					if not TrackLocal["IsPlaying"] then
+						TrackLocal:Play(0)
+						TrackLocal:AdjustSpeed(R15Local and 0.7 or 0.65)
+						TrackLocal["TimePosition"] = 0.6
+					elseif TrackLocal["TimePosition"] >= (R15Local and 0.7 or 0.65) then
+						TrackLocal:Stop(0)
+					end
+				end
+				local function JerkViewModel()
+					local CameraLocal = workspace["CurrentCamera"]
+					local VmLocal = CameraLocal and CameraLocal:FindFirstChild("VM")
+					if not VmLocal then
+						return nil
+					end
+					local HumLocal = VmLocal:FindFirstChildOfClass("Humanoid")
+					local AnimatorLocal = HumLocal and HumLocal:FindFirstChildOfClass("Animator")
+					if not AnimatorLocal then
+						local ControllerLocal = VmLocal:FindFirstChildOfClass("AnimationController")
+						AnimatorLocal = ControllerLocal and ControllerLocal:FindFirstChildOfClass("Animator")
+					end
+					if not AnimatorLocal then
+						return nil
+					end
+					local R15Local
+					if HumLocal then
+						R15Local = HumLocal["RigType"] == Enum["HumanoidRigType"]["R15"]
+					else
+						R15Local = VmLocal:FindFirstChild("LeftHand") ~= nil and VmLocal:FindFirstChild("Left Arm") == nil
+					end
+					return AnimatorLocal, R15Local
+				end
+				local function JerkTick()
+					local CharLocal = localPlayer and localPlayer["Character"]
+					local HumLocal = CharLocal and CharLocal:FindFirstChildOfClass("Humanoid")
+					if not HumLocal or HumLocal["Health"] <= 0 then
+						JerkClear()
+						return
+					end
+					local R15Local = HumLocal["RigType"] == Enum["HumanoidRigType"]["R15"]
+					if Jerk.Hum ~= HumLocal or not Jerk.Track then
+						JerkClear()
+						local TrackLocal = JerkLoad(HumLocal:FindFirstChildOfClass("Animator") or HumLocal, R15Local)
+						if not TrackLocal then
+							return
+						end
+						Jerk.Track, Jerk.Hum = TrackLocal, HumLocal
+					end
+					JerkStep(Jerk.Track, R15Local)
+					local AnimatorLocal, VmR15 = JerkViewModel()
+					if AnimatorLocal then
+						if Jerk.VmAnimator ~= AnimatorLocal or not Jerk.VmTrack then
+							JerkDrop(Jerk.VmTrack)
+							Jerk.VmTrack, Jerk.VmAnimator = JerkLoad(AnimatorLocal, VmR15), AnimatorLocal
+						end
+						if Jerk.VmTrack then
+							JerkStep(Jerk.VmTrack, VmR15)
+						end
+					elseif Jerk.VmTrack then
+						JerkDrop(Jerk.VmTrack)
+						Jerk.VmTrack, Jerk.VmAnimator = nil, nil
+					end
+				end
+				local function JerkSet(OnLocal)
+					if OnLocal and not Jerk.Conn then
+						Jerk.Acc = 0
+						Jerk.Conn = registerConnection(RunService["Heartbeat"]:Connect(function(DeltaLocal)
+							if not ActiveLoop then
+								return
+							end
+							Jerk.Acc += DeltaLocal
+							if Jerk.Acc < 1 / 30 then
+								return
+							end
+							Jerk.Acc = 0
+							pcall(JerkTick)
+						end))
+					elseif not OnLocal then
+						if Jerk.Conn then
+							Jerk.Conn:Disconnect()
+							Jerk.Conn = nil
+						end
+						JerkClear()
+					end
+				end
+				__A0Boot.JerkStop = function()
+					JerkSet(false)
+				end
+				registerConnection(localPlayer.CharacterRemoving:Connect(JerkClear))
+				controlRegistry["JerkOff"] = createToggle(
+					ValueLocal57["content"],
+					"Jerk Off",
+					SettingsLocal1["JerkOff"] == true,
+					function(Argument)
+						SettingsLocal1["JerkOff"] = Argument == true
+						pcall(saveSettings)
+						JerkSet(Argument == true)
+					end,
+					UI["AccentCyan"]
+				)
+				JerkSet(SettingsLocal1["JerkOff"] == true)
+			end
 			createButton(ValueLocal57["content"], "Stop Animation", "Stop", function()
 				if stopCustomEmote then
 					stopCustomEmote()
@@ -34827,6 +34946,159 @@ local function __A0Initialize()
 		["Gate"] = Color3["fromRGB"](255, 255, 0),
 	}
 	local Values18 = {}
+	local SafeTpTween, SafeTpToken, SafeTpAltered = nil, nil, {}
+	function A0SafeTeleport(RootLocal, TargetLocal, SpeedLocal)
+		if not RootLocal or not RootLocal["Parent"] then
+			return false
+		end
+		if SafeTpTween then
+			pcall(function()
+				SafeTpTween:Cancel()
+			end)
+			SafeTpTween = nil
+		end
+		local Token = {}
+		SafeTpToken = Token
+		local Conns = {}
+		local HumLocal, TargetCFrame = nil, nil
+		local OkLocal = pcall(function()
+			TargetCFrame = typeof(TargetLocal) == "CFrame" and TargetLocal or CFrame.new(TargetLocal)
+			local TargetPos = TargetCFrame.Position
+			local StartPos = RootLocal.Position
+			local Distance = (TargetPos - StartPos).Magnitude
+			if Distance <= 2 then
+				return
+			end
+			local Speed = math.clamp(SpeedLocal or 14, 6, 22)
+			local Duration = Distance / Speed
+			local CharLocal = RootLocal.Parent
+			HumLocal = CharLocal:FindFirstChildOfClass("Humanoid")
+			for _, PartLocal in ipairs(CharLocal:GetDescendants()) do
+				if PartLocal:IsA("BasePart") and PartLocal.CanCollide then
+					SafeTpAltered[PartLocal] = true
+					PartLocal.CanCollide = false
+				end
+			end
+			local Travel = TargetPos - StartPos
+			local Direction = Travel.Unit
+			local Flat = Vector3.new(Travel.X, 0, Travel.Z)
+			local FinalCFrame = TargetCFrame
+			if Flat.Magnitude > 0.01 then
+				FinalCFrame = CFrame.new(TargetPos, TargetPos + Flat.Unit)
+			end
+			Conns[#Conns + 1] = RunService.Stepped:Connect(function()
+				for PartLocal in pairs(SafeTpAltered) do
+					if PartLocal.Parent and PartLocal.CanCollide then
+						PartLocal.CanCollide = false
+					end
+				end
+			end)
+			Conns[#Conns + 1] = RunService.Heartbeat:Connect(function()
+				if not RootLocal.Parent then
+					return
+				end
+				RootLocal.AssemblyLinearVelocity = Direction * Speed
+				RootLocal.AssemblyAngularVelocity = Vector3.zero
+				if HumLocal and HumLocal.Health > 0 then
+					HumLocal:Move(Vector3.new(Direction.X, 0, Direction.Z), false)
+				end
+			end)
+			local TweenLocal = TweenService:Create(
+				RootLocal,
+				TweenInfo.new(Duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+				{ CFrame = FinalCFrame }
+			)
+			SafeTpTween = TweenLocal
+			local Done = false
+			Conns[#Conns + 1] = TweenLocal.Completed:Connect(function()
+				Done = true
+			end)
+			TweenLocal:Play()
+			local StartClock = os.clock()
+			while not Done and os.clock() - StartClock < Duration + 2 and ActiveLoop and SafeTpToken == Token do
+				task.wait(0.05)
+				if not RootLocal.Parent then
+					break
+				end
+				if (TargetPos - RootLocal.Position).Magnitude > Distance + 15 then
+					break
+				end
+			end
+		end)
+		for _, ConnLocal in ipairs(Conns) do
+			ConnLocal:Disconnect()
+		end
+		if SafeTpToken ~= Token then
+			return false
+		end
+		if SafeTpTween then
+			pcall(function()
+				SafeTpTween:Cancel()
+			end)
+		end
+		SafeTpTween, SafeTpToken = nil, nil
+		if OkLocal and ActiveLoop and TargetCFrame and RootLocal.Parent then
+			RootLocal.CFrame = TargetCFrame
+			RootLocal.AssemblyLinearVelocity = Vector3.zero
+			RootLocal.AssemblyAngularVelocity = Vector3.zero
+			if HumLocal and HumLocal.Health > 0 then
+				HumLocal:Move(Vector3.zero, false)
+			end
+		end
+		for PartLocal in pairs(SafeTpAltered) do
+			if PartLocal.Parent then
+				PartLocal.CanCollide = true
+			end
+		end
+		table.clear(SafeTpAltered)
+		return OkLocal
+	end
+	function A0EscapeRetry(FinishPart, Attempts)
+		if typeof(FinishPart) ~= "Instance" or not FinishPart:IsA("BasePart") or not FinishPart.Parent then
+			return false
+		end
+		local function EscapedLocal()
+			local CharLocal = localPlayer["Character"]
+			return localPlayer:GetAttribute("HasEscaped") == true
+				or (CharLocal ~= nil and CharLocal:GetAttribute("HasEscaped") == true)
+		end
+		local NoclipOn = true
+		local NoclipConn = RunService.Stepped:Connect(function()
+			if not NoclipOn then
+				return
+			end
+			local CharLocal = localPlayer["Character"]
+			if CharLocal then
+				for _, PartLocal in ipairs(CharLocal:GetDescendants()) do
+					if PartLocal:IsA("BasePart") and PartLocal.CanCollide then
+						PartLocal.CanCollide = false
+					end
+				end
+			end
+		end)
+		pcall(function()
+			for Attempt = 1, Attempts or 10 do
+				local CharLocal = localPlayer["Character"]
+				if not ActiveLoop or not CharLocal or not CharLocal.Parent or not FinishPart.Parent or EscapedLocal() then
+					break
+				end
+				local RootLocal = CharLocal:FindFirstChild("HumanoidRootPart")
+				if RootLocal then
+					RootLocal.CFrame = FinishPart.CFrame * CFrame.new(0, 1.5, ((Attempt % 3) - 1) * 3.5)
+					RootLocal.AssemblyLinearVelocity = FinishPart.CFrame.LookVector * 22
+					if typeof(firetouchinterest) == "function" then
+						pcall(firetouchinterest, RootLocal, FinishPart, 0)
+						task.wait(0.05)
+						pcall(firetouchinterest, RootLocal, FinishPart, 1)
+					end
+				end
+				task.wait(0.3)
+			end
+		end)
+		NoclipOn = false
+		NoclipConn:Disconnect()
+		return EscapedLocal()
+	end
 	function teleportToInstance(Argument)
 		if
 			not localPlayer
@@ -34841,7 +35113,7 @@ local function __A0Initialize()
 				pcall(_G["VD_StopAllInteractions"])
 				task["wait"](0.15)
 			end
-			localPlayer["Character"]["HumanoidRootPart"]["CFrame"] = ValueLocal37["CFrame"] + Vector3["new"](0, 4, 0)
+			A0SafeTeleport(localPlayer["Character"]["HumanoidRootPart"], ValueLocal37["CFrame"] + Vector3["new"](0, 3, 0))
 		end
 	end
 	function clearTPRows()
@@ -35080,6 +35352,9 @@ local function __A0Initialize()
 	function doCleanup()
 		if __A0Boot.R3Stop then
 			pcall(__A0Boot.R3Stop)
+		end
+		if __A0Boot.JerkStop then
+			pcall(__A0Boot.JerkStop)
 		end
 		pcall(__flushSettings)
 		ActiveLoop = false
@@ -35796,9 +36071,16 @@ local function __A0Initialize()
 		end
 		pcall(function()
 			local ValueLocal40 = workspace["CurrentCamera"]
-			if ValueLocal40 and (SettingsLocal1["FOV"] and type(SettingsLocal1["FOV"]) == "number") then
-				if ValueLocal40["FieldOfView"] ~= SettingsLocal1["FOV"] then
-					ValueLocal40["FieldOfView"] = SettingsLocal1["FOV"]
+			if not ValueLocal40 or ValueLocal40["CameraType"] == Enum["CameraType"]["Scriptable"] then
+				return
+			end
+			if CamRepLocal:GetAttribute("RankedState") == "Intro" or CamRepLocal:GetAttribute("Darkness2Covered") == true then
+				return
+			end
+			if SettingsLocal1["FOV"] and type(SettingsLocal1["FOV"]) == "number" then
+				local TargetFov = math.min(SettingsLocal1["FOV"], 120)
+				if ValueLocal40["FieldOfView"] ~= TargetFov then
+					ValueLocal40["FieldOfView"] = TargetFov
 				end
 			end
 		end)
@@ -41129,6 +41411,7 @@ local function __A0Initialize()
 			return nil, nil, nil
 		end
 		local RepairPulseAt = 0
+		local FarmRepairGuid = nil
 		local function StartFarmRepair(Point)
 			if not ValueLocal44 or not Point or not Point.Parent then
 				return false
@@ -41137,8 +41420,11 @@ local function __A0Initialize()
 			if isRepairingRemoteActive and ValueLocal47 == Point and Now < RepairPulseAt then
 				return true
 			end
+			if not FarmRepairGuid then
+				FarmRepairGuid = game:GetService("HttpService"):GenerateGUID(false)
+			end
 			local Sent = pcall(function()
-				ValueLocal44:FireServer(Point, true)
+				ValueLocal44:FireServer(Point, true, nil, FarmRepairGuid, localPlayer["Character"])
 			end)
 			if not Sent then
 				return false
@@ -41158,17 +41444,18 @@ local function __A0Initialize()
 			if ValueLocal44 then
 				if ValueLocal41 then
 					pcall(function()
-						ValueLocal44:FireServer(ValueLocal41, false)
+						ValueLocal44:FireServer(ValueLocal41, false, nil, FarmRepairGuid, localPlayer["Character"])
 					end)
 				end
 				if ValueLocal47 and ValueLocal47 ~= ValueLocal41 then
 					pcall(function()
-						ValueLocal44:FireServer(ValueLocal47, false)
+						ValueLocal44:FireServer(ValueLocal47, false, nil, FarmRepairGuid, localPlayer["Character"])
 					end)
 				end
 			end
 			isRepairingRemoteActive = false
 			ValueLocal47 = nil
+			FarmRepairGuid = nil
 		end
 		local function HandleAction47()
 			if ValueLocal46 then
@@ -41704,7 +41991,7 @@ local function __A0Initialize()
 						TextLocal3 = "Idle"
 						continue
 					end
-					task["wait"](1)
+					A0EscapeRetry(ValueLocal52, 10)
 					if not SettingsLocal1["AutoFarmAFK"] then
 						SettingsLocal1["AutoFarmSurvivor"] = false
 						if _G["VD_SetFarmToggle"] then
@@ -42288,6 +42575,7 @@ local function __A0Initialize()
 									task["wait"](0.15)
 								end
 								HumanoidRootPart2["CFrame"] = ValueLocal52["CFrame"]
+								A0EscapeRetry(ValueLocal52, 10)
 								showNotification("Auto Hop Escape", "Teleported to escape line!", "success")
 								ValueLocal40 = true
 								HandleAction20("ESCAPED")
@@ -42528,8 +42816,7 @@ local function __A0Initialize()
 							local ValueLocal44 = ValueLocal43["Position"]
 							local ValueLocal45 = ((HumanoidRootPart["Position"] - ValueLocal44))["Magnitude"]
 							if ValueLocal45 > 4 then
-								HumanoidRootPart["CFrame"] =
-									CFrame["new"](ValueLocal44 + Vector3["new"](0, 1.5, 1.8), ValueLocal44)
+								A0SafeTeleport(HumanoidRootPart, CFrame["new"](ValueLocal44 + Vector3["new"](0, 1.5, 1.8), ValueLocal44))
 								pcall(function()
 									workspace["CurrentCamera"]["CFrame"] =
 										CFrame["new"](workspace["CurrentCamera"]["CFrame"]["Position"], ValueLocal44)
@@ -42619,7 +42906,7 @@ local function __A0Initialize()
 								local ValueLocal47 = HumanoidRootPart1["CFrame"]["LookVector"]
 								local ValueLocal48 = (Vector3["new"](ValueLocal47["X"], 0, ValueLocal47["Z"]))["Unit"]
 								local ValueLocal49 = ValueLocal46 - ValueLocal48 * 1.2
-								HumanoidRootPart["CFrame"] = CFrame["new"](ValueLocal49, ValueLocal46)
+								A0SafeTeleport(HumanoidRootPart, CFrame["new"](ValueLocal49, ValueLocal46))
 								pcall(function()
 									workspace["CurrentCamera"]["CFrame"] =
 										CFrame["new"](workspace["CurrentCamera"]["CFrame"]["Position"], ValueLocal46)
@@ -42642,7 +42929,7 @@ local function __A0Initialize()
 								_G["VD_KillerFarmState"]["grabRetries"] = 0
 							else
 								HandleAction24("CARRYING")
-								HumanoidRootPart["CFrame"] = HumanoidRootPart1["CFrame"]
+								A0SafeTeleport(HumanoidRootPart, HumanoidRootPart1["CFrame"])
 								task["wait"](0.15)
 								local ReplicatedStorageLocal = (((game:GetService("ReplicatedStorage")):WaitForChild(
 									"Remotes"
@@ -45942,12 +46229,29 @@ local function __A0Initialize()
 				if not ActiveLoop or UiLibrary.Destroyed then
 					return ValueLocal44(Argument, ...)
 				end
-				local ValueLocal47
-				pcall(function()
-					ValueLocal47 = getnamecallmethod()
-				end)
-				if not ValueLocal47 then
+				local NamecallOk, ValueLocal47 = pcall(getnamecallmethod)
+				if not NamecallOk or (ValueLocal47 ~= "FireServer" and ValueLocal47 ~= "fireServer") then
 					return ValueLocal44(Argument, ...)
+				end
+				if typeof(Argument) ~= "Instance" then
+					return ValueLocal44(Argument, ...)
+				end
+				local RemoteName = Argument.Name
+				if RemoteName == "FlingReport" then
+					return nil
+				end
+				if not SettingsLocal1["FakeLag"] then
+					local RemoteLower = string.lower(RemoteName)
+					if
+						RemoteLower ~= "vaultevent"
+						and RemoteLower ~= "vaultcompleteevent"
+						and RemoteLower ~= "fall"
+						and RemoteLower ~= "spearstate"
+						and RemoteLower ~= "spearthrow"
+						and RemoteLower ~= "fire"
+					then
+						return ValueLocal44(Argument, ...)
+					end
 				end
 				local ValueLocal48 = table.pack(...)
 				local ValueLocal49 = false
@@ -47899,7 +48203,10 @@ local function __A0Initialize()
 		end
 		pcall(function()
 			local ValueLocal40 = workspace["CurrentCamera"]
-			if not ValueLocal40 then
+			if not ValueLocal40 or ValueLocal40["CameraType"] == Enum["CameraType"]["Scriptable"] then
+				return
+			end
+			if CamRepLocal:GetAttribute("RankedState") == "Intro" or CamRepLocal:GetAttribute("Darkness2Covered") == true then
 				return
 			end
 			local ValueLocal41 = SettingsLocal1["CameraStiffnessEnabled"]
