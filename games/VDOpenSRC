@@ -39066,7 +39066,7 @@ local function __A0Initialize()
 						AP.PingMs = ValueLocal
 					end
 				end
-				return math.clamp(AP.PingMs, 0, 350)
+				return math.clamp(AP.PingMs, 0, 600)
 			end
 			local function LeadP()
 				return PingP() / 1000 + 0.12
@@ -39079,7 +39079,9 @@ local function __A0Initialize()
 				local EntryLocal = AP.KVel[KillerRoot]
 				local PosLocal = KillerRoot.Position
 				if not EntryLocal then
-					AP.KVel[KillerRoot] = { P = PosLocal, T = NowLocal, V = Vector3.zero }
+					local LookFirst = KillerRoot.CFrame.LookVector
+					AP.KVel[KillerRoot] =
+						{ P = PosLocal, T = NowLocal, V = Vector3.zero, Yaw = math.atan2(LookFirst.X, LookFirst.Z), W = 0 }
 					return
 				end
 				local DtLocal = NowLocal - EntryLocal.T
@@ -39092,6 +39094,14 @@ local function __A0Initialize()
 					RawLocal = Vector3.zero
 				end
 				EntryLocal.V = EntryLocal.V:Lerp(RawLocal, math.clamp(DtLocal / 0.05, 0, 1))
+				local LookNow = KillerRoot.CFrame.LookVector
+				local YawNow = math.atan2(LookNow.X, LookNow.Z)
+				if EntryLocal.Yaw then
+					local DeltaYaw = (YawNow - EntryLocal.Yaw + math.pi) % (2 * math.pi) - math.pi
+					local RateNow = math.clamp(DeltaYaw / DtLocal, -25, 25)
+					EntryLocal.W = (EntryLocal.W or 0) + (RateNow - (EntryLocal.W or 0)) * math.clamp(DtLocal / 0.05, 0, 1)
+				end
+				EntryLocal.Yaw = YawNow
 				EntryLocal.P, EntryLocal.T = PosLocal, NowLocal
 			end
 			local function FlatVelP(KillerRoot)
@@ -39374,7 +39384,6 @@ local function __A0Initialize()
 				if
 					not HumanoidLocal
 					or HumanoidLocal.Health <= 0
-					or HumanoidLocal.Health < HumanoidLocal.MaxHealth * 0.5
 					or MeBlockedP(CharacterLocal)
 				then
 					return
@@ -39390,6 +39399,7 @@ local function __A0Initialize()
 				if not ToolLocal then
 					return
 				end
+				local PrevLast = AP.Last
 				AP.Last = NowLocal
 				task.spawn(function()
 					if not Equipped then
@@ -39398,16 +39408,31 @@ local function __A0Initialize()
 					end
 					local ClientLocal = ClientP()
 					if ClientLocal and type(ClientLocal.Parry) == "function" then
-						if ClientLocal.isParryOnCooldown or ClientLocal.isParryResolving or ClientLocal.isSilenced then
+						if ClientLocal.isSilenced then
+							return
+						end
+						if
+							(ClientLocal.isParryOnCooldown or ClientLocal.isParryResolving)
+							and os.clock() >= AP.CdEnd
+							and NowLocal - PrevLast > 1.5
+						then
+							pcall(function()
+								ClientLocal.isParryOnCooldown = false
+								ClientLocal.isParryResolving = false
+							end)
+						end
+						if ClientLocal.isParryOnCooldown or ClientLocal.isParryResolving then
 							return
 						end
 						task.spawn(pcall, ClientLocal.Parry, ClientLocal)
 						task.wait()
-						local TrackLocal = rawget(ClientLocal, "parryTrack")
-						if ClientLocal.isParryResolving and not (typeof(TrackLocal) == "Instance" and TrackLocal.IsPlaying) then
-							ParryAnimP()
+						if ClientLocal.isParryResolving then
+							local TrackLocal = rawget(ClientLocal, "parryTrack")
+							if not (typeof(TrackLocal) == "Instance" and TrackLocal.IsPlaying) then
+								ParryAnimP()
+							end
+							return
 						end
-						return
 					end
 					local RemoteLocal = DaggerRemoteP("parry")
 					if RemoteLocal and RemoteLocal:IsA("RemoteEvent") then
@@ -39420,36 +39445,38 @@ local function __A0Initialize()
 				end)
 			end
 			local REACH_BASE_P, SWING_T_P, REACH_UP_P, RUSH_HIT_P = 9, 0.3, 6, 6
-			local function FacingP(KillerRoot, RootLocal, CloseZone)
-				local OffLocal = RootLocal.Position - KillerRoot.Position
-				local FlatLocal = Vector3.new(OffLocal.X, 0, OffLocal.Z)
-				if FlatLocal.Magnitude < 0.5 then
+			local function FacingP(KillerRoot, RootLocal)
+				if SettingsLocal1.ParryFacingCheck == false then
 					return true
 				end
-				local LookLocal = KillerRoot.CFrame.LookVector
-				local FwdLocal = Vector3.new(LookLocal.X, 0, LookLocal.Z)
-				if FwdLocal.Magnitude < 0.01 then
+				local Off = RootLocal.Position - KillerRoot.Position
+				local Flat = Vector3.new(Off.X, 0, Off.Z)
+				if Flat.Magnitude < 4 then
 					return true
 				end
-				return FwdLocal.Unit:Dot(FlatLocal.Unit) >= math.cos(math.rad(CloseZone and 120 or 65))
+				local Dir = Flat.Unit
+				local Look = KillerRoot.CFrame.LookVector
+				local Fwd = Vector3.new(Look.X, 0, Look.Z)
+				if Fwd.Magnitude < 0.01 or Fwd.Unit:Dot(Dir) > -0.1 then
+					return true
+				end
+				local Entry = AP.KVel[KillerRoot]
+				local Rate = (Entry and Entry.W and os.clock() - Entry.T <= 0.2) and Entry.W or 0
+				if Rate ~= 0 then
+					local Yaw = math.atan2(Look.X, Look.Z) + Rate * math.min(LeadP(), 0.35)
+					if Vector3.new(math.sin(Yaw), 0, math.cos(Yaw)):Dot(Dir) > -0.1 then
+						return true
+					end
+				end
+				local Vel = FlatVelP(KillerRoot)
+				return Vel.Magnitude > 3 and Vel.Unit:Dot(Dir) > 0.3
 			end
 			local function HitLandsP(KillerRoot, RootLocal)
 				local OffLocal = RootLocal.Position - KillerRoot.Position
 				if math.abs(OffLocal.Y) > REACH_UP_P then
 					return false
 				end
-				local FlatLocal = Vector3.new(OffLocal.X, 0, OffLocal.Z)
-				local DistLocal = FlatLocal.Magnitude
-				if not FacingP(KillerRoot, RootLocal, DistLocal <= CLOSE_P) then
-					return false
-				end
-				if DistLocal <= REACH_BASE_P then
-					return true
-				end
-				local DirLocal = FlatLocal / DistLocal
-				local MV = RootLocal.AssemblyLinearVelocity
-				local Closing = FlatVelP(KillerRoot):Dot(DirLocal) - Vector3.new(MV.X, 0, MV.Z):Dot(DirLocal)
-				return DistLocal <= REACH_BASE_P + math.max(0, Closing) * (SWING_T_P + PingP() / 1000)
+				return FacingP(KillerRoot, RootLocal)
 			end
 			local function KindNameP(NameLocal)
 				local N = string.gsub(string.gsub(string.lower(NameLocal), "[%s_%-]", ""), "%d+$", "")
@@ -39625,7 +39652,9 @@ local function __A0Initialize()
 						and math.abs(KillerRoot.Position.Y - RootLocal.Position.Y) <= REACH_UP_P
 						and FacingP(KillerRoot, RootLocal, true)
 				else
-					Ok = PredictedP(KillerRoot, RootLocal, LeadP()) <= RangeP() and HitLandsP(KillerRoot, RootLocal)
+					local RangeNow = RangeP()
+					Ok = (RawLocal <= RangeNow or PredictedP(KillerRoot, RootLocal, LeadP()) <= RangeNow)
+						and HitLandsP(KillerRoot, RootLocal)
 				end
 				if Ok and not WallBetweenP(KillerLocal, KillerRoot, RootLocal) and not PassBlockedP(KillerRoot, RootLocal) then
 					FireP(KillerLocal)
@@ -45933,7 +45962,7 @@ local function __A0Initialize()
 				if SettingsLocal1["AutoSkillCheck"] and SettingsLocal1["SkillCheckSpeedVal"] then
 					local ValueLocal40 = localPlayer and localPlayer["Character"]
 					if ValueLocal40 then
-						local ValueLocal41 = SettingsLocal1["SkillCheckSpeedVal"] or 1
+						local ValueLocal41 = SettingsLocal1["InstantSkillCheck"] and 0.2 or SettingsLocal1["SkillCheckSpeedVal"] or 1
 						if ValueLocal40:GetAttribute("skillcheckspeed") ~= ValueLocal41 then
 							ValueLocal40:SetAttribute("skillcheckspeed", ValueLocal41)
 						end
