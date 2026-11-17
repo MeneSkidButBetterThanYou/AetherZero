@@ -39158,7 +39158,23 @@ local function __A0Initialize()
 				end
 				return false
 			end
+			AP.CarryEnd = 0
+			local function WatchCarryP(CharacterLocal)
+				if not CharacterLocal then
+					return
+				end
+				registerConnection(CharacterLocal:GetAttributeChangedSignal("IsCarried"):Connect(function()
+					if CharacterLocal:GetAttribute("IsCarried") ~= true then
+						AP.CarryEnd = os.clock()
+					end
+				end))
+			end
+			WatchCarryP(localPlayer.Character)
+			registerConnection(localPlayer.CharacterAdded:Connect(WatchCarryP))
 			local function MeBlockedP(CharacterLocal)
+				if os.clock() - AP.CarryEnd < 2 then
+					return true
+				end
 				if
 					CharacterLocal:GetAttribute("Knocked")
 					or CharacterLocal:GetAttribute("IsHooked")
