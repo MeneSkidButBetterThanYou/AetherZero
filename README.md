@@ -5,7 +5,6 @@
 <div align="center">
 
 <img src="assets/a0-logo.webp" alt="A0" width="96" height="96" />
-<img src="assets/photo_circle.png" alt="unique.bobo" width="128" height="128" />
 
 **Aether Zero** — the one that's actually running now
 
